@@ -1,11 +1,15 @@
 //! Batch command: run build+test+push on multiple repos.
 
-use crate::{CommandResult, FleetState, exit_codes, is_tty, resolve_repo_path};
+use crate::{exit_codes, is_tty, resolve_repo_path, CommandResult, FleetState};
 use anyhow::Result;
 use colored::Colorize;
 use std::process::Command;
 
-pub fn run(repo_paths: &[String], max_jobs: usize, _state: &mut FleetState) -> Result<CommandResult> {
+pub fn run(
+    repo_paths: &[String],
+    max_jobs: usize,
+    _state: &mut FleetState,
+) -> Result<CommandResult> {
     if repo_paths.is_empty() {
         return Ok(CommandResult::fail(
             "batch",
@@ -63,7 +67,11 @@ pub fn run(repo_paths: &[String], max_jobs: usize, _state: &mut FleetState) -> R
     if is_tty() {
         println!("\n{} Batch Summary:", "📊".blue().bold());
         for r in &results {
-            let status = if r.success { "✓".green() } else { "✗".red() };
+            let status = if r.success {
+                "✓".green()
+            } else {
+                "✗".red()
+            };
             println!("  {} [{}] {}", status, r.command, r.message);
         }
         println!(
@@ -74,13 +82,18 @@ pub fn run(repo_paths: &[String], max_jobs: usize, _state: &mut FleetState) -> R
         );
     }
 
-    let _exit_code = if failed == 0 { exit_codes::SUCCESS } else { exit_codes::TEST_FAILURE };
+    let _exit_code = if failed == 0 {
+        exit_codes::SUCCESS
+    } else {
+        exit_codes::TEST_FAILURE
+    };
 
     Ok(CommandResult::ok(
         "batch",
         None,
         format!("Batch complete: {}/{} passed", succeeded, total),
-    ).with_details(serde_json::json!({
+    )
+    .with_details(serde_json::json!({
         "total": total,
         "succeeded": succeeded,
         "failed": failed,
@@ -109,17 +122,30 @@ fn process_repo(repo_path: &str) -> (CommandResult, Option<CommandResult>) {
             let success = o.status.success();
             let stdout = String::from_utf8_lossy(&o.stdout).to_string();
             let stderr = String::from_utf8_lossy(&o.stderr).to_string();
-            let exit_code = if success { exit_codes::SUCCESS } else { exit_codes::TEST_FAILURE };
+            let exit_code = if success {
+                exit_codes::SUCCESS
+            } else {
+                exit_codes::TEST_FAILURE
+            };
             CommandResult {
                 command: "build".into(),
                 repo: Some(repo_str.clone()),
                 success,
                 exit_code,
-                message: if success { "Build passed".into() } else { format!("Build failed: {}{}", stdout, stderr) },
+                message: if success {
+                    "Build passed".into()
+                } else {
+                    format!("Build failed: {}{}", stdout, stderr)
+                },
                 details: None,
             }
         }
-        Err(e) => CommandResult::fail("build", Some(repo_str.clone()), e.to_string(), exit_codes::BUILD_ERROR),
+        Err(e) => CommandResult::fail(
+            "build",
+            Some(repo_str.clone()),
+            e.to_string(),
+            exit_codes::BUILD_ERROR,
+        ),
     };
 
     // If build passed, try push
@@ -130,16 +156,26 @@ fn process_repo(repo_path: &str) -> (CommandResult, Option<CommandResult>) {
             .output();
 
         match push_output {
-            Ok(o) if o.status.success() => {
-                Some(CommandResult::ok("push", Some(repo_str), "Pushed".to_string()))
-            }
+            Ok(o) if o.status.success() => Some(CommandResult::ok(
+                "push",
+                Some(repo_str),
+                "Pushed".to_string(),
+            )),
             Ok(o) => {
                 let stderr = String::from_utf8_lossy(&o.stderr).to_string();
-                Some(CommandResult::fail("push", Some(repo_str), format!("Push failed: {}", stderr), exit_codes::PUSH_ERROR))
+                Some(CommandResult::fail(
+                    "push",
+                    Some(repo_str),
+                    format!("Push failed: {}", stderr),
+                    exit_codes::PUSH_ERROR,
+                ))
             }
-            Err(e) => {
-                Some(CommandResult::fail("push", Some(repo_str), e.to_string(), exit_codes::PUSH_ERROR))
-            }
+            Err(e) => Some(CommandResult::fail(
+                "push",
+                Some(repo_str),
+                e.to_string(),
+                exit_codes::PUSH_ERROR,
+            )),
         }
     } else {
         None

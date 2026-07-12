@@ -1,20 +1,33 @@
 //! Push command: git add, commit, push with secret scanning.
 
-use crate::{CommandResult, FleetState, RepoState, exit_codes, is_tty, resolve_repo_path};
+use crate::{exit_codes, is_tty, resolve_repo_path, CommandResult, FleetState, RepoState};
 use anyhow::{Context, Result};
 use colored::Colorize;
 use std::process::Command;
 
 /// Patterns that look like secrets.
 const SECRET_PATTERNS: &[&str] = &[
-    "ghp_", "gho_", "sk-", "api_key", "api.key", "secret", "token=", "password", "Bearer ",
+    "ghp_",
+    "gho_",
+    "sk-",
+    "api_key",
+    "api.key",
+    "secret",
+    "token=",
+    "password",
+    "Bearer ",
     "AKIA", // AWS access key
     "-----BEGIN RSA PRIVATE KEY-----",
     "xoxb-", // Slack token
     "hooks.slack.com",
 ];
 
-pub fn run(repo_path: &str, message: &str, scan_secrets: bool, state: &mut FleetState) -> Result<CommandResult> {
+pub fn run(
+    repo_path: &str,
+    message: &str,
+    scan_secrets: bool,
+    state: &mut FleetState,
+) -> Result<CommandResult> {
     let resolved = resolve_repo_path(repo_path);
     let repo_str = resolved.to_string_lossy().to_string();
 
@@ -37,7 +50,11 @@ pub fn run(repo_path: &str, message: &str, scan_secrets: bool, state: &mut Fleet
     }
 
     if is_tty() {
-        println!("{} Pushing {}", "🚀".to_string().blue().bold(), repo_str.cyan());
+        println!(
+            "{} Pushing {}",
+            "🚀".to_string().blue().bold(),
+            repo_str.cyan()
+        );
     }
 
     // Check for uncommitted changes
@@ -87,7 +104,8 @@ pub fn run(repo_path: &str, message: &str, scan_secrets: bool, state: &mut Fleet
                     Some(repo_str.clone()),
                     format!("BLOCKED: Secret detected in diff: {}", secret),
                     exit_codes::PUSH_ERROR,
-                ).with_details(serde_json::json!({
+                )
+                .with_details(serde_json::json!({
                     "secret_pattern": secret,
                     "action": "blocked_push"
                 })));
@@ -154,11 +172,14 @@ pub fn run(repo_path: &str, message: &str, scan_secrets: bool, state: &mut Fleet
         println!("  {} Push complete", "✓".green().bold());
     }
 
-    Ok(CommandResult::ok("push", Some(repo_str), "Pushed successfully")
-        .with_details(serde_json::json!({
-            "commit_message": message,
-            "had_changes": has_changes,
-        })))
+    Ok(
+        CommandResult::ok("push", Some(repo_str), "Pushed successfully").with_details(
+            serde_json::json!({
+                "commit_message": message,
+                "had_changes": has_changes,
+            }),
+        ),
+    )
 }
 
 /// Scan text for secret patterns. Returns the first match pattern name.
@@ -190,10 +211,7 @@ mod tests {
 
     #[test]
     fn test_scan_sk_prefix() {
-        assert_eq!(
-            scan_for_secrets("sk-proj-abc123"),
-            Some("sk-".to_string())
-        );
+        assert_eq!(scan_for_secrets("sk-proj-abc123"), Some("sk-".to_string()));
     }
 
     #[test]

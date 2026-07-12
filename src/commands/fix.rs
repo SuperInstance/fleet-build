@@ -1,6 +1,6 @@
 //! Fix command: parse errors and apply common automated fixes.
 
-use crate::{CommandResult, FleetState, RepoState, exit_codes, is_tty, resolve_repo_path};
+use crate::{exit_codes, is_tty, resolve_repo_path, CommandResult, FleetState, RepoState};
 use anyhow::Result;
 use colored::Colorize;
 use std::path::Path;
@@ -20,7 +20,11 @@ pub enum FixAction {
     /// Add an import: use ...;
     AddImport { path: String, file: String },
     /// Fix a type mismatch
-    FixType { file: String, old: String, new: String },
+    FixType {
+        file: String,
+        old: String,
+        new: String,
+    },
 }
 
 pub fn run(repo_path: &str, errors: Option<&str>, state: &mut FleetState) -> Result<CommandResult> {
@@ -37,7 +41,11 @@ pub fn run(repo_path: &str, errors: Option<&str>, state: &mut FleetState) -> Res
     }
 
     if is_tty() {
-        println!("{} Analyzing errors in {}", "🔧".to_string().blue().bold(), repo_str.cyan());
+        println!(
+            "{} Analyzing errors in {}",
+            "🔧".to_string().blue().bold(),
+            repo_str.cyan()
+        );
     }
 
     // Get error text: from argument, or from last build state
@@ -60,7 +68,8 @@ pub fn run(repo_path: &str, errors: Option<&str>, state: &mut FleetState) -> Res
                     return Ok(CommandResult::fail(
                         "fix",
                         Some(repo_str.clone()),
-                        "No error output available. Run 'fleet-build build' first or pass --errors".to_string(),
+                        "No error output available. Run 'fleet-build build' first or pass --errors"
+                            .to_string(),
                         exit_codes::BUILD_ERROR,
                     ));
                 }
@@ -73,7 +82,10 @@ pub fn run(repo_path: &str, errors: Option<&str>, state: &mut FleetState) -> Res
 
     if fixes.is_empty() {
         if is_tty() {
-            println!("  {} No auto-fixable errors found", "ℹ️".to_string().yellow());
+            println!(
+                "  {} No auto-fixable errors found",
+                "ℹ️".to_string().yellow()
+            );
         }
         return Ok(CommandResult::ok(
             "fix",
@@ -117,7 +129,12 @@ pub fn run(repo_path: &str, errors: Option<&str>, state: &mut FleetState) -> Res
     };
     state.upsert_repo(repo_state);
 
-    let message = format!("Applied {}/{} fixes ({} failed)", applied, fixes.len(), failed);
+    let message = format!(
+        "Applied {}/{} fixes ({} failed)",
+        applied,
+        fixes.len(),
+        failed
+    );
     let details = serde_json::json!({
         "applied": applied,
         "total_fixes": fixes.len(),
@@ -250,7 +267,10 @@ fn parse_missing_method(line: &str) -> Option<AutoFix> {
     let method = caps.get(1)?.as_str();
     let file = extract_file(line).unwrap_or_else(|| "src/lib.rs".to_string());
     Some(AutoFix {
-        description: format!("Missing method '{}' — may need import or trait impl", method),
+        description: format!(
+            "Missing method '{}' — may need import or trait impl",
+            method
+        ),
         file: file.clone(),
         action: FixAction::FixType {
             file,
@@ -277,7 +297,10 @@ fn apply_fix(repo_path: &Path, fix: &AutoFix) -> Result<bool> {
     let content = std::fs::read_to_string(&file_path)?;
 
     match &fix.action {
-        FixAction::AddDerive { derive, struct_name } => {
+        FixAction::AddDerive {
+            derive,
+            struct_name,
+        } => {
             // Find the struct definition and add derive
             let new_content = add_derive_to_struct(&content, derive, struct_name)?;
             if new_content != content {
@@ -320,10 +343,14 @@ fn add_derive_to_struct(content: &str, derive: &str, struct_name: &str) -> Resul
             if i > 0 && lines[i - 1].contains("#[derive(") {
                 // Add to existing derive
                 let prev = lines[i - 1];
-                let updated = prev.replace(")]", &format!(", {})])", derive))
+                let updated = prev
+                    .replace(")]", &format!(", {})])", derive))
                     .replace("#[derive(, ", "#[derive(");
                 // Replace last line we added
-                result = result.lines().collect::<Vec<_>>().iter()
+                result = result
+                    .lines()
+                    .collect::<Vec<_>>()
+                    .iter()
                     .map(|l| l.to_string())
                     .collect::<Vec<_>>()
                     .join("\n");
@@ -405,7 +432,10 @@ mod tests {
 
     #[test]
     fn test_extract_file() {
-        assert_eq!(extract_file("src/lib.rs:10:5: error"), Some("src/lib.rs".into()));
+        assert_eq!(
+            extract_file("src/lib.rs:10:5: error"),
+            Some("src/lib.rs".into())
+        );
         assert_eq!(extract_file("no file here"), None);
     }
 

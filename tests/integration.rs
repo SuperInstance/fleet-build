@@ -222,12 +222,11 @@ fn test_command_result_with_details() {
 
 #[test]
 fn test_multiple_details() {
-    let r = CommandResult::ok("test", None, "ok".to_string())
-        .with_details(serde_json::json!({
-            "tests_run": 10,
-            "tests_passed": 10,
-            "tests_failed": 0,
-        }));
+    let r = CommandResult::ok("test", None, "ok".to_string()).with_details(serde_json::json!({
+        "tests_run": 10,
+        "tests_passed": 10,
+        "tests_failed": 0,
+    }));
     let d = r.details.unwrap();
     assert_eq!(d["tests_run"], 10);
 }
