@@ -82,18 +82,44 @@ pub fn run(
         );
     }
 
-    let _exit_code = if failed == 0 {
-        exit_codes::SUCCESS
+    Ok(aggregate_results(&results))
+}
+
+/// Roll up per-repo results into a single batch `CommandResult`.
+///
+/// The batch is considered successful only if every sub-result succeeded.
+/// On failure the exit code is the most severe among the failing sub-results
+/// (preserving the documented 0/1/2/3 exit-code contract from the README) —
+/// previously this value was computed into `_exit_code` and thrown away, so
+/// `fleet-build batch` always exited 0 even when every build failed.
+pub fn aggregate_results(results: &[CommandResult]) -> CommandResult {
+    let total = results.len();
+    let succeeded = results.iter().filter(|r| r.success).count();
+    let failed = total.saturating_sub(succeeded);
+
+    let exit_code = results
+        .iter()
+        .filter(|r| !r.success)
+        .map(|r| r.exit_code)
+        .max()
+        .unwrap_or(exit_codes::SUCCESS);
+
+    let message = if failed == 0 {
+        format!("Batch complete: {}/{} passed", succeeded, total)
     } else {
-        exit_codes::TEST_FAILURE
+        format!(
+            "Batch complete: {}/{} passed, {} failed",
+            succeeded, total, failed
+        )
     };
 
-    Ok(CommandResult::ok(
-        "batch",
-        None,
-        format!("Batch complete: {}/{} passed", succeeded, total),
-    )
-    .with_details(serde_json::json!({
+    let result = if failed == 0 {
+        CommandResult::ok("batch", None, message)
+    } else {
+        CommandResult::fail("batch", None, message, exit_code)
+    };
+
+    result.with_details(serde_json::json!({
         "total": total,
         "succeeded": succeeded,
         "failed": failed,
@@ -103,7 +129,7 @@ pub fn run(
             "success": r.success,
             "message": r.message,
         })).collect::<Vec<_>>(),
-    })))
+    }))
 }
 
 fn process_repo(repo_path: &str) -> (CommandResult, Option<CommandResult>) {
@@ -182,4 +208,74 @@ fn process_repo(repo_path: &str) -> (CommandResult, Option<CommandResult>) {
     };
 
     (build_result, push_result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CommandResult;
+
+    fn ok_build(repo: &str) -> CommandResult {
+        CommandResult::ok("build", Some(repo.into()), "Build passed")
+    }
+
+    fn fail_build(repo: &str, code: i32) -> CommandResult {
+        CommandResult::fail("build", Some(repo.into()), "Build failed", code)
+    }
+
+    fn fail_push(repo: &str, code: i32) -> CommandResult {
+        CommandResult::fail("push", Some(repo.into()), "Push failed", code)
+    }
+
+    #[test]
+    fn test_aggregate_empty_is_success() {
+        let r = aggregate_results(&[]);
+        assert!(r.success);
+        assert_eq!(r.exit_code, exit_codes::SUCCESS);
+    }
+
+    #[test]
+    fn test_aggregate_all_success() {
+        let r = aggregate_results(&[ok_build("/a"), ok_build("/b")]);
+        assert!(r.success);
+        assert_eq!(r.exit_code, exit_codes::SUCCESS);
+        let d = r.details.unwrap();
+        assert_eq!(d["succeeded"], 2);
+        assert_eq!(d["failed"], 0);
+    }
+
+    #[test]
+    fn test_aggregate_propagates_failure_exit_code() {
+        // Regression: previously batch always returned success=ok regardless
+        // of sub-results, so `fleet-build batch` exited 0 even when every
+        // build failed.
+        let r = aggregate_results(&[
+            fail_build("/a", exit_codes::TEST_FAILURE),
+            fail_build("/b", exit_codes::TEST_FAILURE),
+        ]);
+        assert!(!r.success);
+        assert_eq!(r.exit_code, exit_codes::TEST_FAILURE);
+        assert_eq!(r.details.as_ref().unwrap()["failed"], 2);
+    }
+
+    #[test]
+    fn test_aggregate_takes_most_severe_exit_code() {
+        // Mix of test failure (1), build error (2), and push error (3):
+        // the rollup should report the most severe (3).
+        let r = aggregate_results(&[
+            ok_build("/a"),
+            fail_build("/b", exit_codes::TEST_FAILURE),
+            fail_build("/c", exit_codes::BUILD_ERROR),
+            fail_push("/d", exit_codes::PUSH_ERROR),
+        ]);
+        assert!(!r.success);
+        assert_eq!(r.exit_code, exit_codes::PUSH_ERROR);
+    }
+
+    #[test]
+    fn test_aggregate_message_includes_failed_count() {
+        let r = aggregate_results(&[ok_build("/a"), fail_build("/b", exit_codes::TEST_FAILURE)]);
+        assert!(r.message.contains("1 failed"));
+        assert!(r.message.contains("1/2 passed"));
+    }
 }
