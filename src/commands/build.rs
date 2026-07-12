@@ -146,14 +146,36 @@ struct TestSummary {
 fn parse_test_summary(output: &str) -> Option<TestSummary> {
     // Parse lines like "test result: ok. 5 passed; 0 failed; 0 ignored;"
     // or "test result: FAILED. 3 passed; 2 failed; 0 ignored;"
-    for line in output.lines().rev() {
-        if line.contains("test result:") {
-            let passed = extract_count(line, "passed")?;
-            let failed = extract_count(line, "failed").unwrap_or(0);
-            return Some(TestSummary { passed, failed });
+    //
+    // Real `cargo test` emits one `test result:` line per test binary
+    // (lib unit tests, each integration-test crate, doctests, ...). Sum
+    // across all of them so the reported counts reflect the whole run,
+    // not just whichever binary happened to print last.
+    let mut total = TestSummary {
+        passed: 0,
+        failed: 0,
+    };
+    let mut found = false;
+    for line in output.lines() {
+        if !line.contains("test result:") {
+            continue;
         }
+        // A `test result:` line always includes the passed count; if for some
+        // reason we can't parse it, skip the line rather than discarding the
+        // whole summary.
+        let Some(passed) = extract_count(line, "passed") else {
+            continue;
+        };
+        let failed = extract_count(line, "failed").unwrap_or(0);
+        total.passed += passed;
+        total.failed += failed;
+        found = true;
     }
-    None
+    if found {
+        Some(total)
+    } else {
+        None
+    }
 }
 
 fn extract_count(line: &str, keyword: &str) -> Option<usize> {
@@ -206,8 +228,59 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_count() {
-        assert_eq!(extract_count("5 passed; 0 failed", "passed"), Some(5));
-        assert_eq!(extract_count("5 passed; 0 failed", "failed"), Some(0));
+    fn test_parse_test_summary_sums_multiple_binaries() {
+        // Regression: real `cargo test` emits one `test result:` line per
+        // test binary (lib tests, integration tests, doctests). The old code
+        // iterated in reverse and returned only the last line's counts, so a
+        // run of "8 passed" then "4 passed" was reported as 4, not 12.
+        let output = "\
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+";
+        let summary = parse_test_summary(output).unwrap();
+        assert_eq!(summary.passed, 12);
+        assert_eq!(summary.failed, 0);
+    }
+
+    #[test]
+    fn test_parse_test_summary_sums_failures_across_binaries() {
+        let output = "\
+test result: FAILED. 3 passed; 2 failed; 0 ignored
+test result: ok. 5 passed; 0 failed; 0 ignored
+";
+        let summary = parse_test_summary(output).unwrap();
+        assert_eq!(summary.passed, 8);
+        assert_eq!(summary.failed, 2);
+    }
+
+    #[test]
+    fn test_parse_test_summary_skips_unparseable_line() {
+        // A malformed "test result:" line should not poison the whole summary.
+        let output = "test result: ok. 5 passed; 0 failed\ntest result: garbled\n";
+        let summary = parse_test_summary(output).unwrap();
+        assert_eq!(summary.passed, 5);
+        assert_eq!(summary.failed, 0);
+    }
+
+    #[test]
+    fn test_extract_count_at_line_end() {
+        // No trailing separator after the keyword.
+        assert_eq!(extract_count("result: ok. 7 passed", "passed"), Some(7));
+    }
+
+    #[test]
+    fn test_extract_count_zero() {
+        assert_eq!(extract_count("0 passed; 0 failed", "passed"), Some(0));
+        assert_eq!(extract_count("0 passed; 0 failed", "failed"), Some(0));
+    }
+
+    #[test]
+    fn test_extract_count_missing_keyword() {
+        assert_eq!(extract_count("nothing here", "passed"), None);
     }
 }
