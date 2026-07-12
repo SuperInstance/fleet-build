@@ -55,7 +55,7 @@ enum Commands {
     Status,
     /// Remove all target/ directories under ~/repos
     Clean {
-        /// Also clean registry cache
+        /// Also remove Cargo.lock files in each repo
         #[arg(long)]
         deep: bool,
     },

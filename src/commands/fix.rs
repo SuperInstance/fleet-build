@@ -209,12 +209,19 @@ fn parse_missing_display(line: &str) -> Option<AutoFix> {
         let caps = re.captures(line)?;
         let struct_name = caps.get(1)?.as_str();
         let file = extract_file(line).unwrap_or_else(|| "src/lib.rs".to_string());
+        // NOTE: `#[derive(Display)]` is not part of std, so we deliberately do
+        // NOT emit an AddDerive action here (applying it would produce code
+        // that no longer compiles). Surface it as a manual-fix hint instead.
         Some(AutoFix {
-            description: format!("Add #[derive(Display)] or impl Display for {}", struct_name),
-            file,
-            action: FixAction::AddDerive {
-                derive: "Display".into(),
-                struct_name: struct_name.into(),
+            description: format!(
+                "Manually impl std::fmt::Display for {} (not derivable in std)",
+                struct_name
+            ),
+            file: file.clone(),
+            action: FixAction::FixType {
+                file,
+                old: String::new(),
+                new: format!("// TODO: impl std::fmt::Display for {}", struct_name),
             },
         })
     } else {
@@ -473,6 +480,21 @@ mod tests {
     fn test_parse_no_errors() {
         let fixes = parse_errors("Compiling foo v0.1.0\nFinished dev [unoptimized + debuginfo]");
         assert!(fixes.is_empty());
+    }
+
+    #[test]
+    fn test_parse_missing_display_is_manual_not_derive() {
+        // `#[derive(Display)]` is not part of std, so the auto-fixer must not
+        // emit an AddDerive action (applying it would break the build). It
+        // should surface a manual-fix hint instead.
+        let errors = "error[E0277]: `Foo` doesn't implement `std::fmt::Display`";
+        let fixes = parse_errors(errors);
+        assert_eq!(fixes.len(), 1);
+        assert!(fixes[0].description.contains("Manually"));
+        assert!(
+            matches!(fixes[0].action, FixAction::FixType { .. }),
+            "Display must be a manual FixType, not an AddDerive"
+        );
     }
 
     #[test]
