@@ -1,6 +1,6 @@
 //! Fix command: parse errors and apply common automated fixes.
 
-use crate::{CommandResult, FleetState, RepoState, exit_codes, is_tty, resolve_repo_path};
+use crate::{exit_codes, is_tty, resolve_repo_path, CommandResult, FleetState, RepoState};
 use anyhow::Result;
 use colored::Colorize;
 use std::path::Path;
@@ -20,7 +20,11 @@ pub enum FixAction {
     /// Add an import: use ...;
     AddImport { path: String, file: String },
     /// Fix a type mismatch
-    FixType { file: String, old: String, new: String },
+    FixType {
+        file: String,
+        old: String,
+        new: String,
+    },
 }
 
 pub fn run(repo_path: &str, errors: Option<&str>, state: &mut FleetState) -> Result<CommandResult> {
@@ -37,7 +41,11 @@ pub fn run(repo_path: &str, errors: Option<&str>, state: &mut FleetState) -> Res
     }
 
     if is_tty() {
-        println!("{} Analyzing errors in {}", "🔧".to_string().blue().bold(), repo_str.cyan());
+        println!(
+            "{} Analyzing errors in {}",
+            "🔧".to_string().blue().bold(),
+            repo_str.cyan()
+        );
     }
 
     // Get error text: from argument, or from last build state
@@ -60,7 +68,8 @@ pub fn run(repo_path: &str, errors: Option<&str>, state: &mut FleetState) -> Res
                     return Ok(CommandResult::fail(
                         "fix",
                         Some(repo_str.clone()),
-                        "No error output available. Run 'fleet-build build' first or pass --errors".to_string(),
+                        "No error output available. Run 'fleet-build build' first or pass --errors"
+                            .to_string(),
                         exit_codes::BUILD_ERROR,
                     ));
                 }
@@ -73,7 +82,10 @@ pub fn run(repo_path: &str, errors: Option<&str>, state: &mut FleetState) -> Res
 
     if fixes.is_empty() {
         if is_tty() {
-            println!("  {} No auto-fixable errors found", "ℹ️".to_string().yellow());
+            println!(
+                "  {} No auto-fixable errors found",
+                "ℹ️".to_string().yellow()
+            );
         }
         return Ok(CommandResult::ok(
             "fix",
@@ -117,7 +129,12 @@ pub fn run(repo_path: &str, errors: Option<&str>, state: &mut FleetState) -> Res
     };
     state.upsert_repo(repo_state);
 
-    let message = format!("Applied {}/{} fixes ({} failed)", applied, fixes.len(), failed);
+    let message = format!(
+        "Applied {}/{} fixes ({} failed)",
+        applied,
+        fixes.len(),
+        failed
+    );
     let details = serde_json::json!({
         "applied": applied,
         "total_fixes": fixes.len(),
@@ -192,12 +209,19 @@ fn parse_missing_display(line: &str) -> Option<AutoFix> {
         let caps = re.captures(line)?;
         let struct_name = caps.get(1)?.as_str();
         let file = extract_file(line).unwrap_or_else(|| "src/lib.rs".to_string());
+        // NOTE: `#[derive(Display)]` is not part of std, so we deliberately do
+        // NOT emit an AddDerive action here (applying it would produce code
+        // that no longer compiles). Surface it as a manual-fix hint instead.
         Some(AutoFix {
-            description: format!("Add #[derive(Display)] or impl Display for {}", struct_name),
-            file,
-            action: FixAction::AddDerive {
-                derive: "Display".into(),
-                struct_name: struct_name.into(),
+            description: format!(
+                "Manually impl std::fmt::Display for {} (not derivable in std)",
+                struct_name
+            ),
+            file: file.clone(),
+            action: FixAction::FixType {
+                file,
+                old: String::new(),
+                new: format!("// TODO: impl std::fmt::Display for {}", struct_name),
             },
         })
     } else {
@@ -250,7 +274,10 @@ fn parse_missing_method(line: &str) -> Option<AutoFix> {
     let method = caps.get(1)?.as_str();
     let file = extract_file(line).unwrap_or_else(|| "src/lib.rs".to_string());
     Some(AutoFix {
-        description: format!("Missing method '{}' — may need import or trait impl", method),
+        description: format!(
+            "Missing method '{}' — may need import or trait impl",
+            method
+        ),
         file: file.clone(),
         action: FixAction::FixType {
             file,
@@ -277,7 +304,10 @@ fn apply_fix(repo_path: &Path, fix: &AutoFix) -> Result<bool> {
     let content = std::fs::read_to_string(&file_path)?;
 
     match &fix.action {
-        FixAction::AddDerive { derive, struct_name } => {
+        FixAction::AddDerive {
+            derive,
+            struct_name,
+        } => {
             // Find the struct definition and add derive
             let new_content = add_derive_to_struct(&content, derive, struct_name)?;
             if new_content != content {
@@ -309,54 +339,114 @@ fn apply_fix(repo_path: &Path, fix: &AutoFix) -> Result<bool> {
 }
 
 fn add_derive_to_struct(content: &str, derive: &str, struct_name: &str) -> Result<String> {
-    let lines: Vec<&str> = content.lines().collect();
-    let mut result = String::new();
+    let trailing_newline = content.ends_with('\n');
+    let body = if trailing_newline {
+        &content[..content.len() - 1]
+    } else {
+        content
+    };
+    let mut lines: Vec<String> = body.lines().map(|s| s.to_string()).collect();
 
     for i in 0..lines.len() {
-        let line = lines[i];
-        // Find the struct definition
-        if line.contains("struct") && line.contains(struct_name) {
-            // Check if there's already a derive above
-            if i > 0 && lines[i - 1].contains("#[derive(") {
-                // Add to existing derive
-                let prev = lines[i - 1];
-                let updated = prev.replace(")]", &format!(", {})])", derive))
-                    .replace("#[derive(, ", "#[derive(");
-                // Replace last line we added
-                result = result.lines().collect::<Vec<_>>().iter()
-                    .map(|l| l.to_string())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                result.push_str(&format!("{}\n", updated));
-            } else {
-                // Add new derive
-                result.push_str(&format!("#[derive({})]\n", derive));
+        if !is_struct_def(&lines[i], struct_name) {
+            continue;
+        }
+        // Found the struct definition. Look at the previous line for an
+        // existing derive attribute and extend it; otherwise insert a new one.
+        if i > 0 {
+            let prev = lines[i - 1].clone();
+            if let Some(derive_start) = prev.find("#[derive(") {
+                // Close of the derive attribute on this line ("")]"").
+                if let Some(rel) = prev[derive_start..].find(")]") {
+                    let close = derive_start + rel;
+                    let inner_start = derive_start + "#[derive(".len();
+                    let inner = &prev[inner_start..close];
+                    let existing: Vec<&str> = inner
+                        .split(',')
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if existing.contains(&derive) {
+                        // Already derived; return unchanged so apply_fix no-ops.
+                        return Ok(content.to_string());
+                    }
+                    let mut new_prev = prev.clone();
+                    new_prev.insert_str(close, &format!(", {}", derive));
+                    lines[i - 1] = new_prev;
+                    return Ok(join_lines(&lines, trailing_newline));
+                }
             }
         }
-        result.push_str(&format!("{}\n", line));
+        lines.insert(i, format!("#[derive({})]", derive));
+        return Ok(join_lines(&lines, trailing_newline));
     }
 
-    Ok(result)
+    // Struct not found: leave the file untouched so apply_fix reports no-op.
+    Ok(content.to_string())
+}
+
+/// Recognize a struct definition line for the given name.
+///
+/// Avoids matching the name inside comments, strings, or unrelated tokens by
+/// anchoring on an optional visibility qualifier followed by `struct`.
+fn is_struct_def(line: &str, name: &str) -> bool {
+    let pattern = format!(
+        r"^\s*(?:pub(?:\((?:crate|super|in\s+[^)]+)\))?\s+)?struct\s+{}\b",
+        regex::escape(name)
+    );
+    regex::Regex::new(&pattern)
+        .ok()
+        .and_then(|re| re.find(line))
+        .is_some()
+}
+
+fn join_lines(lines: &[String], trailing_newline: bool) -> String {
+    let mut s = lines.join("\n");
+    if trailing_newline {
+        s.push('\n');
+    }
+    s
 }
 
 fn add_import(content: &str, import: &str) -> String {
-    // Find the last use statement and insert after it
-    let lines: Vec<&str> = content.lines().collect();
-    let mut last_use = 0;
+    let trailing_newline = content.ends_with('\n');
+    let body = if trailing_newline {
+        &content[..content.len() - 1]
+    } else {
+        content
+    };
+    let mut lines: Vec<String> = body.lines().map(|s| s.to_string()).collect();
+
+    // Preferred: insert right after the last top-level `use` statement.
+    let mut last_use: Option<usize> = None;
     for (i, line) in lines.iter().enumerate() {
         if line.starts_with("use ") {
-            last_use = i + 1;
+            last_use = Some(i + 1);
         }
     }
 
-    let mut result = String::new();
-    for (i, line) in lines.iter().enumerate() {
-        result.push_str(&format!("{}\n", line));
-        if i + 1 == last_use {
-            result.push_str(&format!("{}\n", import));
+    let insert_at = if let Some(idx) = last_use {
+        idx
+    } else {
+        // No existing use statements: insert after leading inner-doc lines
+        // (`//!`) and inner attributes (`#![...]`) so we don't split them off.
+        let mut idx = 0;
+        for line in lines.iter() {
+            let t = line.trim_start();
+            if t.starts_with("//!") || t.starts_with("#![") {
+                idx += 1;
+            } else {
+                break;
+            }
         }
+        idx
+    };
+
+    if insert_at > lines.len() {
+        return content.to_string();
     }
-    result
+    lines.insert(insert_at, import.to_string());
+    join_lines(&lines, trailing_newline)
 }
 
 #[cfg(test)]
@@ -393,6 +483,21 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_missing_display_is_manual_not_derive() {
+        // `#[derive(Display)]` is not part of std, so the auto-fixer must not
+        // emit an AddDerive action (applying it would break the build). It
+        // should surface a manual-fix hint instead.
+        let errors = "error[E0277]: `Foo` doesn't implement `std::fmt::Display`";
+        let fixes = parse_errors(errors);
+        assert_eq!(fixes.len(), 1);
+        assert!(fixes[0].description.contains("Manually"));
+        assert!(
+            matches!(fixes[0].action, FixAction::FixType { .. }),
+            "Display must be a manual FixType, not an AddDerive"
+        );
+    }
+
+    #[test]
     fn test_add_import_basic() {
         let content = "use std::io;\n\nfn main() {}\n";
         let result = add_import(content, "use anyhow::Result;");
@@ -405,7 +510,10 @@ mod tests {
 
     #[test]
     fn test_extract_file() {
-        assert_eq!(extract_file("src/lib.rs:10:5: error"), Some("src/lib.rs".into()));
+        assert_eq!(
+            extract_file("src/lib.rs:10:5: error"),
+            Some("src/lib.rs".into())
+        );
         assert_eq!(extract_file("no file here"), None);
     }
 
@@ -414,5 +522,99 @@ mod tests {
         let content = "pub struct Foo {\n    x: i32,\n}\n";
         let result = add_derive_to_struct(content, "Debug", "Foo").unwrap();
         assert!(result.contains("#[derive(Debug)]"));
+        // The derive must appear directly above the struct, not duplicate it.
+        assert_eq!(
+            result,
+            "#[derive(Debug)]\npub struct Foo {\n    x: i32,\n}\n"
+        );
+    }
+
+    #[test]
+    fn test_add_derive_to_existing_derive() {
+        // Regression: the previous implementation appended a mangled
+        // `#[derive(Debug, Clone)])` (note the stray paren) and left the
+        // original derive line in place, producing code that would not compile.
+        let content = "#[derive(Debug)]\npub struct Foo {\n    x: i32,\n}\n";
+        let result = add_derive_to_struct(content, "Clone", "Foo").unwrap();
+        assert_eq!(
+            result,
+            "#[derive(Debug, Clone)]\npub struct Foo {\n    x: i32,\n}\n"
+        );
+        // No stray parens, exactly one derive attribute.
+        assert_eq!(result.matches("#[derive(").count(), 1);
+        assert!(
+            !result.contains(")])"),
+            "no trailing ')' after the attribute"
+        );
+    }
+
+    #[test]
+    fn test_add_derive_already_present_is_noop() {
+        let content = "#[derive(Debug)]\npub struct Foo {\n    x: i32,\n}\n";
+        let result = add_derive_to_struct(content, "Debug", "Foo").unwrap();
+        assert_eq!(
+            result, content,
+            "re-adding an existing derive must be a no-op"
+        );
+    }
+
+    #[test]
+    fn test_add_derive_struct_not_found_is_noop() {
+        let content = "pub struct Bar {\n    x: i32,\n}\n";
+        let result = add_derive_to_struct(content, "Debug", "Foo").unwrap();
+        assert_eq!(result, content);
+    }
+
+    #[test]
+    fn test_add_derive_does_not_match_comments() {
+        // A comment mentioning "struct Foo" must not trigger a derive insert.
+        let content = "// here we discuss struct Foo\npub struct Bar {\n    x: i32,\n}\n";
+        let result = add_derive_to_struct(content, "Debug", "Foo").unwrap();
+        assert_eq!(result, content);
+    }
+
+    #[test]
+    fn test_add_derive_no_trailing_newline_preserved() {
+        let content = "pub struct Foo {\n    x: i32,\n}";
+        let result = add_derive_to_struct(content, "Debug", "Foo").unwrap();
+        assert!(!result.ends_with('\n'));
+        assert!(result.contains("#[derive(Debug)]"));
+    }
+
+    #[test]
+    fn test_add_import_with_no_existing_use() {
+        // Regression: previously the import was silently dropped when the file
+        // had no top-level `use` statements (last_use stayed 0 and the
+        // `i + 1 == last_use` branch was never taken).
+        let content = "fn main() {\n    println!(\"hi\");\n}\n";
+        let result = add_import(content, "use anyhow::Result;");
+        assert!(
+            result.contains("use anyhow::Result;"),
+            "import must be inserted even with no existing use statements"
+        );
+        // Import should precede the function body.
+        let import_pos = result.find("use anyhow::Result;").unwrap();
+        let fn_pos = result.find("fn main()").unwrap();
+        assert!(import_pos < fn_pos);
+    }
+
+    #[test]
+    fn test_add_import_preserves_trailing_newline() {
+        let content = "use std::io;\nfn main() {}\n";
+        let result = add_import(content, "use anyhow::Result;");
+        assert!(result.ends_with('\n'));
+    }
+
+    #[test]
+    fn test_add_import_after_leading_docs() {
+        // With no `use` statements, insertion should still happen, after any
+        // leading inner doc comments so they remain valid.
+        let content = "//! crate docs\n//! more\nfn main() {}\n";
+        let result = add_import(content, "use anyhow::Result;");
+        let docs_pos = result.find("//! more").unwrap();
+        let import_pos = result.find("use anyhow::Result;").unwrap();
+        let fn_pos = result.find("fn main()").unwrap();
+        assert!(docs_pos < import_pos);
+        assert!(import_pos < fn_pos);
     }
 }

@@ -67,9 +67,13 @@ fleet-build fix --errors "error[E0277]: the trait `Debug` is not implemented" ~/
 ```
 
 Auto-fixable patterns:
-- Missing `#[derive(Debug)]`, `#[derive(Clone)]`, etc.
-- Missing imports (`Serialize`, `Deserialize`, `Result`, `Command`, `Path`)
-- Unused imports (flagged for removal)
+- Missing `#[derive(Debug)]`, `#[derive(Clone)]`, etc. — applied in place
+  (added to an existing `#[derive(...)]` when present, inserted otherwise).
+- Missing imports (`Serialize`, `Deserialize`, `Result`, `Command`, `Path`,
+  `PathBuf`) — applied in place.
+- Missing `Display` impls — *reported only* (`#[derive(Display)]` is not part
+  of std, so the fixer surfaces a manual-impl hint instead of rewriting code).
+- Unused imports — *reported only*; not auto-removed, flagged for manual review.
 
 ### Push
 
@@ -106,6 +110,9 @@ fleet-build batch ~/repos/crate-a ~/repos/crate-b ~/repos/crate-c
 # Limit parallelism
 fleet-build batch -j 2 ~/repos/crate-a ~/repos/crate-b
 ```
+
+The batch exits non-zero if any repo's build or push failed; the exit code is
+the most severe among the failing sub-results (see the table below).
 
 ### Status
 

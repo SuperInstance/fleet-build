@@ -1,6 +1,6 @@
 //! Clean command: remove all target/ directories under ~/repos.
 
-use crate::{CommandResult, FleetState, exit_codes, is_tty, repos_dir};
+use crate::{exit_codes, is_tty, repos_dir, CommandResult, FleetState};
 use anyhow::Result;
 use colored::Colorize;
 use std::path::Path;
@@ -19,7 +19,12 @@ pub fn run(deep: bool, _state: &mut FleetState) -> Result<CommandResult> {
 
     if is_tty() {
         let mode = if deep { "deep clean" } else { "clean" };
-        println!("{} Running {} on {}", "🧹".to_string().blue().bold(), mode, repos_dir.display());
+        println!(
+            "{} Running {} on {}",
+            "🧹".to_string().blue().bold(),
+            mode,
+            repos_dir.display()
+        );
     }
 
     let entries = std::fs::read_dir(&repos_dir)?;

@@ -222,12 +222,11 @@ fn test_command_result_with_details() {
 
 #[test]
 fn test_multiple_details() {
-    let r = CommandResult::ok("test", None, "ok".to_string())
-        .with_details(serde_json::json!({
-            "tests_run": 10,
-            "tests_passed": 10,
-            "tests_failed": 0,
-        }));
+    let r = CommandResult::ok("test", None, "ok".to_string()).with_details(serde_json::json!({
+        "tests_run": 10,
+        "tests_passed": 10,
+        "tests_failed": 0,
+    }));
     let d = r.details.unwrap();
     assert_eq!(d["tests_run"], 10);
 }
@@ -250,4 +249,86 @@ fn test_create_test_crate_is_valid() {
     assert!(crate_dir.path().join("Cargo.toml").exists());
     assert!(crate_dir.path().join("src/main.rs").exists());
     assert!(is_rust_crate(crate_dir.path()));
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end command tests.
+//
+// Before this round the suite only exercised in-memory types; the helpers
+// `create_test_crate` / `create_broken_crate` existed but `build::run` was
+// never actually invoked, so CI was green without ever running cargo through
+// the build command. These tests close that gap.
+// ---------------------------------------------------------------------------
+
+use fleet_build::commands;
+use fleet_build::exit_codes;
+
+#[test]
+fn test_build_command_on_nonexistent_path() {
+    let mut state = FleetState { repos: vec![] };
+    let result = commands::build::run("/does/not/exist/anywhere", true, &mut state).unwrap();
+    assert!(!result.success);
+    assert_eq!(result.exit_code, exit_codes::BUILD_ERROR);
+    assert!(result.message.contains("does not exist"));
+    // State should be untouched for a path that never resolved to a build.
+    assert!(state.repos.is_empty());
+}
+
+#[test]
+fn test_build_command_not_a_rust_crate() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = FleetState { repos: vec![] };
+    let path = dir.path().to_string_lossy().to_string();
+    let result = commands::build::run(&path, true, &mut state).unwrap();
+    assert!(!result.success);
+    assert_eq!(result.exit_code, exit_codes::BUILD_ERROR);
+    assert!(result.message.contains("Cargo.toml"));
+}
+
+#[test]
+fn test_build_command_success_path() {
+    // Real end-to-end: create a temp crate, run cargo test through build::run,
+    // and assert the full happy path (success, exit code 0, parsed test
+    // counts, state update).
+    let crate_dir = create_test_crate();
+    let path = crate_dir.path().to_string_lossy().to_string();
+    let mut state = FleetState { repos: vec![] };
+
+    let result = commands::build::run(&path, true, &mut state).unwrap();
+    assert!(
+        result.success,
+        "expected build to succeed, message: {}",
+        result.message
+    );
+    assert_eq!(result.exit_code, exit_codes::SUCCESS);
+
+    // The test crate has exactly 2 unit tests; the summary should reflect that.
+    let details = result.details.expect("build should emit details");
+    assert_eq!(details["tests_passed"], 2);
+    assert_eq!(details["tests_failed"], 0);
+
+    // State must be recorded with last_test_pass = true.
+    assert_eq!(state.repos.len(), 1);
+    let recorded = state.get_repo(&path).expect("repo should be in state");
+    assert_eq!(recorded.last_test_pass, Some(true));
+    assert!(recorded.last_build.is_some());
+    assert_eq!(recorded.error_count, 0);
+}
+
+#[test]
+fn test_build_command_records_failure_state_for_broken_crate() {
+    // Real end-to-end for the failure path: a crate that does not compile
+    // should produce a non-success result with BUILD_ERROR and persist
+    // last_test_pass = false plus an incremented error_count.
+    let crate_dir = create_broken_crate();
+    let path = crate_dir.path().to_string_lossy().to_string();
+    let mut state = FleetState { repos: vec![] };
+
+    let result = commands::build::run(&path, true, &mut state).unwrap();
+    assert!(!result.success);
+    assert_eq!(result.exit_code, exit_codes::BUILD_ERROR);
+
+    let recorded = state.get_repo(&path).expect("repo should be in state");
+    assert_eq!(recorded.last_test_pass, Some(false));
+    assert_eq!(recorded.error_count, 1);
 }

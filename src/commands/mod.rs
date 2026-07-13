@@ -1,6 +1,6 @@
+pub mod batch;
 pub mod build;
+pub mod clean;
 pub mod fix;
 pub mod push;
-pub mod batch;
 pub mod status;
-pub mod clean;

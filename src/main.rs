@@ -4,7 +4,11 @@ use fleet_build::{print_result, FleetState};
 
 /// fleet-build: Automated Rust crate build, test, fix, and push CLI.
 #[derive(Parser, Debug)]
-#[command(name = "fleet-build", version, about = "Automated Rust crate build/test/fix/push CLI")]
+#[command(
+    name = "fleet-build",
+    version,
+    about = "Automated Rust crate build/test/fix/push CLI"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -51,7 +55,7 @@ enum Commands {
     Status,
     /// Remove all target/ directories under ~/repos
     Clean {
-        /// Also clean registry cache
+        /// Also remove Cargo.lock files in each repo
         #[arg(long)]
         deep: bool,
     },
@@ -65,24 +69,21 @@ fn main() {
     });
 
     let result = match cli.command {
-        Commands::Build { repo_path, no_clean } => {
-            commands::build::run(&repo_path, !no_clean, &mut state)
-        }
+        Commands::Build {
+            repo_path,
+            no_clean,
+        } => commands::build::run(&repo_path, !no_clean, &mut state),
         Commands::Fix { repo_path, errors } => {
             commands::fix::run(&repo_path, errors.as_deref(), &mut state)
         }
-        Commands::Push { repo_path, message, skip_secret_scan } => {
-            commands::push::run(&repo_path, &message, !skip_secret_scan, &mut state)
-        }
-        Commands::Batch { repo_paths, jobs } => {
-            commands::batch::run(&repo_paths, jobs, &mut state)
-        }
-        Commands::Status => {
-            commands::status::run(&mut state)
-        }
-        Commands::Clean { deep } => {
-            commands::clean::run(deep, &mut state)
-        }
+        Commands::Push {
+            repo_path,
+            message,
+            skip_secret_scan,
+        } => commands::push::run(&repo_path, &message, !skip_secret_scan, &mut state),
+        Commands::Batch { repo_paths, jobs } => commands::batch::run(&repo_paths, jobs, &mut state),
+        Commands::Status => commands::status::run(&mut state),
+        Commands::Clean { deep } => commands::clean::run(deep, &mut state),
     };
 
     if let Err(e) = state.save() {

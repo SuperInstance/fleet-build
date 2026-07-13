@@ -1,6 +1,6 @@
 //! Status command: scan ~/repos for issues.
 
-use crate::{CommandResult, FleetState, RepoState, exit_codes, is_tty, repos_dir};
+use crate::{exit_codes, is_tty, repos_dir, CommandResult, FleetState, RepoState};
 use anyhow::Result;
 use colored::Colorize;
 use std::path::Path;
@@ -32,7 +32,11 @@ pub fn run(state: &mut FleetState) -> Result<CommandResult> {
     }
 
     if is_tty() {
-        println!("{} Scanning {}", "🔍".to_string().blue().bold(), repos_dir.display());
+        println!(
+            "{} Scanning {}",
+            "🔍".to_string().blue().bold(),
+            repos_dir.display()
+        );
     }
 
     let entries = std::fs::read_dir(&repos_dir)?;
@@ -45,7 +49,11 @@ pub fn run(state: &mut FleetState) -> Result<CommandResult> {
             continue;
         }
 
-        let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
         let path_str = path.to_string_lossy().to_string();
 
         let mut status = RepoStatus {
@@ -118,7 +126,11 @@ pub fn run(state: &mut FleetState) -> Result<CommandResult> {
 
     // Print results
     if is_tty() {
-        println!("\n{} Repository Status ({} repos):\n", "📋".to_string().blue().bold(), repo_statuses.len());
+        println!(
+            "\n{} Repository Status ({} repos):\n",
+            "📋".to_string().blue().bold(),
+            repo_statuses.len()
+        );
         for s in &repo_statuses {
             let health = if s.issues.is_empty() {
                 "✓".green()
@@ -162,8 +174,16 @@ pub fn run(state: &mut FleetState) -> Result<CommandResult> {
         "repos": repo_statuses,
     });
 
-    Ok(CommandResult::ok("status", None, format!("Scanned {} repos, found {} issues", repo_statuses.len(), total_issues))
-        .with_details(details))
+    Ok(CommandResult::ok(
+        "status",
+        None,
+        format!(
+            "Scanned {} repos, found {} issues",
+            repo_statuses.len(),
+            total_issues
+        ),
+    )
+    .with_details(details))
 }
 
 fn has_readme(path: &Path) -> bool {

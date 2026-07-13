@@ -28,7 +28,11 @@ pub struct CommandResult {
 }
 
 impl CommandResult {
-    pub fn ok(command: impl Into<String>, repo: Option<String>, message: impl Into<String>) -> Self {
+    pub fn ok(
+        command: impl Into<String>,
+        repo: Option<String>,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             command: command.into(),
             repo,
@@ -39,7 +43,12 @@ impl CommandResult {
         }
     }
 
-    pub fn fail(command: impl Into<String>, repo: Option<String>, message: impl Into<String>, exit_code: i32) -> Self {
+    pub fn fail(
+        command: impl Into<String>,
+        repo: Option<String>,
+        message: impl Into<String>,
+        exit_code: i32,
+    ) -> Self {
         Self {
             command: command.into(),
             repo,
@@ -288,7 +297,8 @@ mod tests {
         };
         let data = serde_json::to_string_pretty(&state).unwrap();
         std::fs::write(&path, &data).unwrap();
-        let loaded: FleetState = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let loaded: FleetState =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(loaded.repos.len(), 1);
         assert_eq!(loaded.repos[0].error_count, 2);
     }
