@@ -8,6 +8,15 @@ use std::path::Path;
 pub fn run(deep: bool, _state: &mut FleetState) -> Result<CommandResult> {
     let repos_dir = repos_dir();
 
+    if !repos_dir.is_absolute() {
+        return Ok(CommandResult::fail(
+            "clean",
+            None,
+            "HOME is not set; nothing removed",
+            exit_codes::BUILD_ERROR,
+        ));
+    }
+
     if !repos_dir.exists() {
         return Ok(CommandResult::fail(
             "clean",
@@ -34,13 +43,14 @@ pub fn run(deep: bool, _state: &mut FleetState) -> Result<CommandResult> {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
+        // Only Rust projects that really are inside ~/repos.
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) || !path.join("Cargo.toml").is_file() {
             continue;
         }
 
         // Clean target/ directory
         let target = path.join("target");
-        if target.exists() {
+        if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
             let size = dir_size(&target);
             match std::fs::remove_dir_all(&target) {
                 Ok(()) => {
@@ -69,11 +79,12 @@ pub fn run(deep: bool, _state: &mut FleetState) -> Result<CommandResult> {
             }
         }
 
-        // Deep clean: also remove Cargo.lock
-        if deep {
-            let lock = path.join("Cargo.lock");
-            if lock.exists() {
-                let _ = std::fs::remove_file(&lock);
+        // Deep clean: also remove a Cargo.lock that git ignores. A tracked
+        // or unprotected lockfile pins the versions a build uses.
+        if deep && path.join("Cargo.lock").is_file() && git_ignores(&path, "Cargo.lock") {
+            if let Err(e) = std::fs::remove_file(path.join("Cargo.lock")) {
+                errors += 1;
+                eprintln!("Could not remove {}/Cargo.lock: {e}", path.display());
             }
         }
     }
@@ -93,7 +104,21 @@ pub fn run(deep: bool, _state: &mut FleetState) -> Result<CommandResult> {
         "deep": deep,
     });
 
-    Ok(CommandResult::ok("clean", None, message).with_details(details))
+    let result = if errors == 0 {
+        CommandResult::ok("clean", None, message)
+    } else {
+        CommandResult::fail("clean", None, message, exit_codes::BUILD_ERROR)
+    };
+    Ok(result.with_details(details))
+}
+
+/// True only if git says the file is ignored (tracked files never are).
+fn git_ignores(repo: &Path, file: &str) -> bool {
+    std::process::Command::new("git")
+        .args(["check-ignore", "-q", "--", file])
+        .current_dir(repo)
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Calculate directory size in bytes.
@@ -102,9 +127,9 @@ fn dir_size(path: &Path) -> u64 {
     if let Ok(entries) = std::fs::read_dir(path) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.is_dir() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 total += dir_size(&p);
-            } else if let Ok(meta) = p.metadata() {
+            } else if let Ok(meta) = entry.metadata() {
                 total += meta.len();
             }
         }

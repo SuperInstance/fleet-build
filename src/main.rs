@@ -32,10 +32,12 @@ enum Commands {
         #[arg(long)]
         errors: Option<String>,
     },
-    /// git add -A, commit, push with secret scanning
+    /// Commit the named files, then push, with secret scanning
     Push {
         /// Path to the Rust crate
         repo_path: String,
+        /// Files to commit, relative to the repo. Nothing else is staged.
+        files: Vec<String>,
         /// Commit message
         #[arg(short, long, default_value = "Automated commit via fleet-build")]
         message: String,
@@ -78,9 +80,10 @@ fn main() {
         }
         Commands::Push {
             repo_path,
+            files,
             message,
             skip_secret_scan,
-        } => commands::push::run(&repo_path, &message, !skip_secret_scan, &mut state),
+        } => commands::push::run(&repo_path, &message, &files, !skip_secret_scan, &mut state),
         Commands::Batch { repo_paths, jobs } => commands::batch::run(&repo_paths, jobs, &mut state),
         Commands::Status => commands::status::run(&mut state),
         Commands::Clean { deep } => commands::clean::run(deep, &mut state),

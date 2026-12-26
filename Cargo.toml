@@ -1,6 +1,7 @@
 [package]
 name = "fleet-build"
-version = "0.1.0"
+version = "0.2.0"
+exclude = ["AGENT.md", "CLAUDE.md", "memory/"]
 edition = "2021"
 description = "Automated Rust crate build, test, fix, and push CLI for agent workflows"
 license = "MIT"

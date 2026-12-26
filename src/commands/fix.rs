@@ -28,6 +28,14 @@ pub enum FixAction {
 }
 
 pub fn run(repo_path: &str, errors: Option<&str>, state: &mut FleetState) -> Result<CommandResult> {
+    if let Err(why) = crate::check_repo_path(repo_path) {
+        return Ok(CommandResult::fail(
+            "fix",
+            Some(repo_path.to_string()),
+            why,
+            exit_codes::BUILD_ERROR,
+        ));
+    }
     let resolved = resolve_repo_path(repo_path);
     let repo_str = resolved.to_string_lossy().to_string();
 
@@ -188,6 +196,21 @@ fn parse_missing_derive(line: &str) -> Option<AutoFix> {
     let re = regex::Regex::new(r"the trait `(\w+)` is not implemented for `(\w+)`").ok()?;
     let caps = re.captures(line)?;
     let trait_name = caps.get(1)?.as_str();
+    // Only traits the standard library can derive.
+    const DERIVABLE: [&str; 9] = [
+        "Debug",
+        "Clone",
+        "Copy",
+        "PartialEq",
+        "Eq",
+        "PartialOrd",
+        "Ord",
+        "Hash",
+        "Default",
+    ];
+    if !DERIVABLE.contains(&trait_name) {
+        return None;
+    }
     let struct_name = caps.get(2)?.as_str();
 
     // Extract file from line prefix: "src/foo.rs:10:5"
@@ -300,6 +323,10 @@ fn apply_fix(repo_path: &Path, fix: &AutoFix) -> Result<bool> {
     if !file_path.exists() {
         return Ok(false);
     }
+    // The file name comes from compiler output: never write outside the repo.
+    if !std::fs::canonicalize(&file_path)?.starts_with(std::fs::canonicalize(repo_path)?) {
+        anyhow::bail!("{} is outside the repo", fix.file);
+    }
 
     let content = std::fs::read_to_string(&file_path)?;
 
@@ -353,8 +380,15 @@ fn add_derive_to_struct(content: &str, derive: &str, struct_name: &str) -> Resul
         }
         // Found the struct definition. Look at the previous line for an
         // existing derive attribute and extend it; otherwise insert a new one.
-        if i > 0 {
-            let prev = lines[i - 1].clone();
+        let above = (0..i)
+            .rev()
+            .take_while(|&j| {
+                let t = lines[j].trim_start();
+                t.starts_with("#[") || t.starts_with("//")
+            })
+            .find(|&j| lines[j].trim_start().starts_with("#[derive("));
+        if let Some(j) = above {
+            let prev = lines[j].clone();
             if let Some(derive_start) = prev.find("#[derive(") {
                 // Close of the derive attribute on this line ("")]"").
                 if let Some(rel) = prev[derive_start..].find(")]") {
@@ -372,10 +406,12 @@ fn add_derive_to_struct(content: &str, derive: &str, struct_name: &str) -> Resul
                     }
                     let mut new_prev = prev.clone();
                     new_prev.insert_str(close, &format!(", {}", derive));
-                    lines[i - 1] = new_prev;
+                    lines[j] = new_prev;
                     return Ok(join_lines(&lines, trailing_newline));
                 }
             }
+            // A derive list split over lines: leave it for a person.
+            return Ok(content.to_string());
         }
         lines.insert(i, format!("#[derive({})]", derive));
         return Ok(join_lines(&lines, trailing_newline));

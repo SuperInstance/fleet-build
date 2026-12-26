@@ -19,6 +19,26 @@ pub fn run(
         ));
     }
 
+    if max_jobs == 0 {
+        return Ok(CommandResult::fail(
+            "batch",
+            None,
+            "--jobs must be at least 1",
+            exit_codes::BUILD_ERROR,
+        ));
+    }
+    if let Some(why) = repo_paths
+        .iter()
+        .find_map(|p| crate::check_repo_path(p).err())
+    {
+        return Ok(CommandResult::fail(
+            "batch",
+            None,
+            why,
+            exit_codes::BUILD_ERROR,
+        ));
+    }
+
     if is_tty() {
         println!(
             "{} Batching {} repos (max {} parallel)",

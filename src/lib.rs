@@ -182,6 +182,17 @@ pub fn resolve_repo_path(path: &str) -> PathBuf {
     }
 }
 
+/// Refuse repo arguments that are empty or contain `.` or `..`, which would
+/// reach outside the repo that was meant.
+pub fn check_repo_path(path: &str) -> Result<(), String> {
+    if path.is_empty() || path.split(['/', '\\']).any(|p| p == "." || p == "..") {
+        return Err(format!(
+            "Refusing repo path {path:?}: give a name under ~/repos or an absolute path"
+        ));
+    }
+    Ok(())
+}
+
 /// A simplified home_dir helper (avoids extra dep).
 mod dirs {
     use std::path::PathBuf;
