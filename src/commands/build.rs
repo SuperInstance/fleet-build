@@ -6,6 +6,14 @@ use colored::Colorize;
 use std::process::Command;
 
 pub fn run(repo_path: &str, clean: bool, state: &mut FleetState) -> Result<CommandResult> {
+    if let Err(why) = crate::check_repo_path(repo_path) {
+        return Ok(CommandResult::fail(
+            "build",
+            Some(repo_path.to_string()),
+            why,
+            exit_codes::BUILD_ERROR,
+        ));
+    }
     let resolved = resolve_repo_path(repo_path);
     let repo_str = resolved.to_string_lossy().to_string();
 

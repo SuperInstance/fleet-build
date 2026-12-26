@@ -25,9 +25,18 @@ const SECRET_PATTERNS: &[&str] = &[
 pub fn run(
     repo_path: &str,
     message: &str,
+    files: &[String],
     scan_secrets: bool,
     state: &mut FleetState,
 ) -> Result<CommandResult> {
+    if let Err(why) = crate::check_repo_path(repo_path) {
+        return Ok(CommandResult::fail(
+            "push",
+            Some(repo_path.to_string()),
+            why,
+            exit_codes::PUSH_ERROR,
+        ));
+    }
     let resolved = resolve_repo_path(repo_path);
     let repo_str = resolved.to_string_lossy().to_string();
 
@@ -49,6 +58,10 @@ pub fn run(
         ));
     }
 
+    let fail = |why: String| {
+        CommandResult::fail("push", Some(repo_str.clone()), why, exit_codes::PUSH_ERROR)
+    };
+
     if is_tty() {
         println!(
             "{} Pushing {}",
@@ -57,82 +70,84 @@ pub fn run(
         );
     }
 
-    // Check for uncommitted changes
-    let status_output = Command::new("git")
-        .args(["status", "--porcelain"])
-        .current_dir(&resolved)
-        .output()
-        .context("Failed to run git status")?;
+    // Only the files named on the command line are staged and committed.
+    for file in files {
+        let path = resolved.join(file);
+        let tracked = git(&resolved, &["ls-files", "--error-unmatch", "--", file])?
+            .status
+            .success();
+        if path.is_dir() || (!path.exists() && !tracked) {
+            return Ok(fail(format!("{file:?} is not a file; name each file")));
+        }
+    }
+    let named: Vec<&str> = files.iter().map(String::as_str).collect();
+    let mut has_changes = false;
+    if !named.is_empty() {
+        let added = git(&resolved, &[&["add", "--"], &named[..]].concat())?;
+        if !added.status.success() {
+            return Ok(fail(format!(
+                "git add failed: {}",
+                String::from_utf8_lossy(&added.stderr).trim()
+            )));
+        }
+        has_changes = !git(
+            &resolved,
+            &[&["diff", "--cached", "--quiet", "--"], &named[..]].concat(),
+        )?
+        .status
+        .success();
+    }
 
-    let has_changes = !status_output.stdout.is_empty();
+    // Scan what would leave this machine: the named files and unpushed commits.
+    if scan_secrets {
+        if is_tty() {
+            println!("  {} Scanning for secrets", "🔒".to_string().yellow());
+        }
+        let mut outgoing = git(&resolved, &["log", "-p", "HEAD", "--not", "--remotes"])?.stdout;
+        if has_changes {
+            outgoing.extend(
+                git(
+                    &resolved,
+                    &[&["diff", "--cached", "--"], &named[..]].concat(),
+                )?
+                .stdout,
+            );
+        }
+        if let Some(secret) = scan_for_secrets(&String::from_utf8_lossy(&outgoing)) {
+            return Ok(
+                fail(format!("BLOCKED: Secret detected in diff: {}", secret)).with_details(
+                    serde_json::json!({
+                        "secret_pattern": secret,
+                        "action": "blocked_push"
+                    }),
+                ),
+            );
+        }
+    }
 
     if has_changes {
-        // Stage all changes
-        if is_tty() {
-            println!("  {} Staging changes", "📦".to_string().yellow());
-        }
-        let add_output = Command::new("git")
-            .args(["add", "-A"])
-            .current_dir(&resolved)
-            .output()
-            .context("Failed to run git add")?;
-
-        if !add_output.status.success() {
-            return Ok(CommandResult::fail(
-                "push",
-                Some(repo_str.clone()),
-                "git add failed".to_string(),
-                exit_codes::PUSH_ERROR,
-            ));
-        }
-
-        // Secret scanning
-        if scan_secrets {
-            if is_tty() {
-                println!("  {} Scanning for secrets", "🔒".to_string().yellow());
-            }
-            let diff_output = Command::new("git")
-                .args(["diff", "--cached"])
-                .current_dir(&resolved)
-                .output()
-                .context("Failed to run git diff")?;
-
-            let diff = String::from_utf8_lossy(&diff_output.stdout);
-            if let Some(secret) = scan_for_secrets(&diff) {
-                return Ok(CommandResult::fail(
-                    "push",
-                    Some(repo_str.clone()),
-                    format!("BLOCKED: Secret detected in diff: {}", secret),
-                    exit_codes::PUSH_ERROR,
-                )
-                .with_details(serde_json::json!({
-                    "secret_pattern": secret,
-                    "action": "blocked_push"
-                })));
-            }
-        }
-
-        // Commit
         if is_tty() {
             println!("  {} Committing: {}", "📝".to_string().yellow(), message);
         }
-        let commit_output = Command::new("git")
-            .args(["commit", "-m", message])
-            .current_dir(&resolved)
-            .output()
-            .context("Failed to run git commit")?;
-
-        if !commit_output.status.success() {
-            let stderr = String::from_utf8_lossy(&commit_output.stderr);
-            return Ok(CommandResult::fail(
-                "push",
-                Some(repo_str.clone()),
-                format!("git commit failed: {}", stderr.trim()),
-                exit_codes::PUSH_ERROR,
-            ));
+        let committed = git(
+            &resolved,
+            &[&["commit", "-m", message, "--"], &named[..]].concat(),
+        )?;
+        if !committed.status.success() {
+            return Ok(fail(format!(
+                "git commit failed: {}",
+                String::from_utf8_lossy(&committed.stderr).trim()
+            )));
         }
-    } else if is_tty() {
-        println!("  {} No uncommitted changes", "ℹ️".to_string().yellow());
+    }
+    let left_uncommitted = !git(&resolved, &["status", "--porcelain"])?
+        .stdout
+        .is_empty();
+    if left_uncommitted && is_tty() {
+        println!(
+            "  {} Some changes were not named and stay uncommitted",
+            "ℹ️".to_string().yellow()
+        );
     }
 
     // Push
@@ -177,9 +192,20 @@ pub fn run(
             serde_json::json!({
                 "commit_message": message,
                 "had_changes": has_changes,
+                "left_uncommitted": left_uncommitted,
             }),
         ),
     )
+}
+
+/// Run git with file names taken literally (no globs or `:/` magic).
+fn git(repo: &std::path::Path, args: &[&str]) -> Result<std::process::Output> {
+    Command::new("git")
+        .arg("--literal-pathspecs")
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .context("Failed to run git")
 }
 
 /// Scan text for secret patterns. Returns the first match pattern name.

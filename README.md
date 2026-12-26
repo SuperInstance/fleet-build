@@ -14,6 +14,7 @@ Built from analysis of 10 real sessions and 652 tool calls. The most repeated wo
 ## Installation
 
 ```bash
+cargo install fleet-build   # see crates.io
 cargo install --git https://github.com/SuperInstance/fleet-build
 ```
 
@@ -77,14 +78,16 @@ Auto-fixable patterns:
 
 ### Push
 
-Stage all changes, commit, and push with **automatic secret scanning**.
+Commit the files you name, then push, with **automatic secret scanning**. Nothing else is staged. With no files it pushes what is already committed.
+
+The scan is a plain text match; it can miss secrets and can flag harmless words.
 
 ```bash
 # Push with default commit message and secret scanning
-fleet-build push ~/repos/my-crate
+fleet-build push ~/repos/my-crate src/lib.rs Cargo.toml
 
 # Custom commit message
-fleet-build push -m "feat: add new parser" ~/repos/my-crate
+fleet-build push -m "feat: add new parser" ~/repos/my-crate src/parser.rs
 
 # Skip secret scanning (⚠️ dangerous)
 fleet-build push --skip-secret-scan ~/repos/my-crate
@@ -141,12 +144,16 @@ Output:
 Remove all `target/` directories under `~/repos`.
 
 ```bash
-# Remove target/ dirs
+# Remove target/ dirs of Rust projects in ~/repos
 fleet-build clean
 
-# Deep clean (also remove Cargo.lock files)
+# Deep clean (also remove Cargo.lock files that git ignores)
 fleet-build clean --deep
 ```
+
+## Version history
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## Exit Codes
 
